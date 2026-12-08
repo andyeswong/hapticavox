@@ -1,0 +1,13 @@
+[Unit]
+Description=Fondo vivo: video en bucle a pantalla completa en la pantalla de vigia
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStartPre=/usr/bin/sleep 8
+ExecStart=/usr/bin/python3 %h/.local/bin/fondo-vivo.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

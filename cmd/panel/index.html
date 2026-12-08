@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hapticos del Deck</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=JetBrains+Mono:wght@400;700&family=Playfair+Display:ital,wght@1,700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0a0a0a; --fg: #eaeaea; --dim: #7a7a7a; --line: #2a2a2a; --red: #ff2a2a; --green: #4af626;
+    --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+    --heavy: "Archivo Black", "Arial Black", Impact, sans-serif;
+    --serif: "Playfair Display", "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; }
+  html { background: var(--bg); }
+  body { color: var(--fg); font: 12px/1.35 var(--mono); letter-spacing: .06em; text-transform: uppercase;
+         min-height: 100vh; padding-bottom: 92px; overflow-x: hidden; }
+
+  /* CRT scanlines + grain over everything, never catching clicks */
+  body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 50;
+    background: repeating-linear-gradient(0deg, transparent 0 2px, rgba(0,0,0,.22) 2px 4px); }
+  body::after { content: ""; position: fixed; inset: -50%; pointer-events: none; z-index: 51; opacity: .07;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+
+  .wrap { max-width: 1440px; margin: 0 auto; border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
+
+  /* ---------- masthead ---------- */
+  .ticker { display: flex; justify-content: space-between; gap: 16px; padding: 8px 20px; border-bottom: 1px solid var(--line);
+            color: var(--dim); font-size: 10px; letter-spacing: .14em; white-space: nowrap; overflow: hidden; }
+  .ticker b { color: var(--fg); font-weight: 400; }
+  .link { display: inline-flex; align-items: center; gap: 8px; }
+  .link i { width: 8px; height: 8px; background: var(--dim); display: inline-block; }
+  .link.ok i { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .link.ok b { color: var(--green); }
+
+  .mast { display: grid; grid-template-columns: 1fr auto; align-items: end; padding: 28px 20px 0; border-bottom: 2px solid var(--fg); position: relative; }
+  .mast h1 { font: 400 clamp(64px, 15vw, 230px)/.82 var(--heavy); letter-spacing: -.055em; text-transform: uppercase; margin-left: -.04em; }
+  .mast h1 em { font: italic 700 .5em/1 var(--serif); letter-spacing: -.02em; text-transform: none; color: var(--red); vertical-align: .55em; margin-left: .06em; }
+  .mast aside { text-align: right; padding-bottom: 14px; font-size: 10px; letter-spacing: .14em; color: var(--dim); line-height: 1.7; }
+  .mast aside b { color: var(--fg); font-weight: 400; }
+  .deck { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line); }
+  .deck div { padding: 10px 20px; border-right: 1px solid var(--line); font-size: 10px; color: var(--dim); letter-spacing: .12em; }
+  .deck div:last-child { border-right: 0; }
+  .deck data { display: block; color: var(--fg); font-size: 13px; margin-top: 2px; }
+  .barcode { height: 14px; background: repeating-linear-gradient(90deg, var(--fg) 0 1px, transparent 1px 3px, var(--fg) 3px 5px, transparent 5px 6px, var(--fg) 6px 7px, transparent 7px 11px); opacity: .55; margin-top: 6px; }
+
+  /* ---------- monitor ---------- */
+  .monitor { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 2px solid var(--fg); position: relative; }
+  .monitor .lbl { position: absolute; top: 0; left: 50%; transform: translateX(-50%); background: var(--bg); padding: 4px 12px;
+                  border: 1px solid var(--line); border-top: 0; font-size: 10px; letter-spacing: .2em; color: var(--dim); z-index: 2; white-space: nowrap; }
+  .ch { padding: 34px 20px 18px; min-height: clamp(180px, 26vw, 340px); display: flex; flex-direction: column; justify-content: space-between; }
+  .ch + .ch { border-left: 1px solid var(--line); }
+  .ch header { display: flex; justify-content: space-between; color: var(--dim); font-size: 10px; letter-spacing: .16em; }
+  .ch output { font: 400 clamp(72px, 13vw, 200px)/.85 var(--heavy); letter-spacing: -.05em; display: block; }
+  .ch.vivo output { color: var(--fg); text-shadow: 0 0 18px rgba(234,234,234,.25); }
+  .ch output.off { color: transparent; -webkit-text-stroke: 1px #3a3a3a; text-shadow: none; }
+  .now { display: grid; grid-template-columns: auto 1fr auto; gap: 16px; align-items: center; padding: 10px 20px; border-top: 1px solid var(--line); grid-column: 1 / -1; }
+  .now #ahoraNombre { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .now .tag { color: var(--red); letter-spacing: .2em; white-space: nowrap; }
+  .origen { display: none; margin-left: 8px; padding: 2px 6px; background: var(--red); color: var(--bg); }
+  .origen.si { display: inline-block; }
+  [hidden] { display: none !important; }
+  /* api gate */
+  .gate { border: 1px solid var(--fg); padding: 22px; display: grid; gap: 18px; }
+  .gate-txt { text-transform: none; letter-spacing: .02em; color: #b5b5b5; font-size: 13px; line-height: 1.6; max-width: 70ch; }
+  .gate-txt code { color: var(--fg); background: #161616; padding: 0 4px; }
+  .gen { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 26px 22px; border: 2px solid var(--red);
+         color: var(--red); font: 400 clamp(28px, 4vw, 56px)/1 var(--heavy); letter-spacing: -.02em; }
+  .gen:hover { background: var(--red); color: var(--bg); }
+  .tok-in { flex: 1 1 300px; background: transparent; border: 1px solid var(--fg); color: var(--fg); font: 13px var(--mono); padding: 12px 14px; outline: none; }
+  .tok-in:focus { border-color: var(--red); }
+  .tokbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 0 16px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+  .tokbar code { flex: 1 1 280px; font: 13px var(--mono); text-transform: none; letter-spacing: .02em; color: var(--green); word-break: break-all; }
+  .tokbar button { padding: 8px 12px; font-size: 11px; }
+  .switch { display: grid; grid-template-columns: auto 1fr auto; gap: 16px; align-items: center; padding: 16px; margin-bottom: 18px;
+            border: 1px solid var(--fg); cursor: pointer; }
+  .switch input { position: absolute; opacity: 0; pointer-events: none; }
+  .sw-box { width: 54px; height: 26px; border: 2px solid var(--fg); position: relative; }
+  .sw-box::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; background: var(--dim); transition: left .12s; }
+  .switch input:checked + .sw-box { border-color: var(--red); }
+  .switch input:checked + .sw-box::after { left: 31px; background: var(--red); }
+  .sw-txt { font-size: 12px; letter-spacing: .14em; }
+  .sw-txt small { display: block; margin-top: 4px; font-size: 11px; letter-spacing: .02em; color: var(--dim); text-transform: none; }
+  .sw-st { font: 400 22px/1 var(--heavy); letter-spacing: -.02em; color: var(--dim); }
+  .switch input:checked ~ .sw-st { color: var(--red); }
+  /* api docs */
+  .c-api { grid-column: 1 / -1; border-left: 0 !important; }
+  .api-intro { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 18px; color: var(--dim); text-transform: none; letter-spacing: .02em; font-size: 12px; line-height: 1.6; }
+  .api-intro b { color: var(--fg); font-weight: 400; }
+  .base { font: 400 clamp(18px, 2.4vw, 30px)/1 var(--heavy); letter-spacing: -.02em; text-transform: none; color: var(--fg); }
+  .ep { display: grid; grid-template-columns: 70px minmax(180px, 280px) 1fr; border-top: 1px solid var(--line); }
+  .ep > * { padding: 14px 12px 14px 0; }
+  .ep .m { font-weight: 700; }
+  .ep .m.post { color: var(--red); }
+  .ep .r { font-size: 13px; color: var(--fg); word-break: break-all; text-transform: none; }
+  .ep .x { text-transform: none; letter-spacing: .02em; color: #b5b5b5; font-size: 12px; line-height: 1.55; }
+  .ep .x code { color: var(--fg); background: #161616; padding: 0 4px; }
+  .ep pre { margin-top: 8px; background: #111; border-left: 2px solid var(--red); padding: 10px 12px; overflow-x: auto;
+            font: 11.5px/1.5 var(--mono); color: var(--fg); white-space: pre; text-transform: none; letter-spacing: 0; }
+  .api-foot { margin-top: 18px; padding-top: 14px; border-top: 2px solid var(--fg); color: var(--dim); font-size: 10px; letter-spacing: .14em; display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+  @media (max-width: 980px) { .api-intro { grid-template-columns: 1fr; } .ep { grid-template-columns: 60px 1fr; } .ep .x { grid-column: 1 / -1; padding-top: 0; } }
+  .barra { height: 6px; border: 1px solid var(--line); }
+  .barra i { display: block; height: 100%; width: 0; background: var(--fg); }
+  #reloj { color: var(--dim); }
+
+  /* ---------- chapters ---------- */
+  .grid { display: grid; grid-template-columns: repeat(12, 1fr); }
+  .cap { border-bottom: 1px solid var(--line); padding: 22px 20px 26px; position: relative; }
+  .cap + .cap { border-left: 1px solid var(--line); }
+  .c-voz { grid-column: span 7; } .c-lat { grid-column: span 5; }
+  .c-can { grid-column: span 7; border-left: 0 !important; } .c-lab { grid-column: span 5; }
+  .cap h2 { display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: end; margin-bottom: 18px; }
+  .cap h2 .n { font: 400 64px/.8 var(--heavy); letter-spacing: -.05em; color: transparent; -webkit-text-stroke: 1px var(--fg); }
+  .cap h2 .t { font: 400 clamp(26px, 3vw, 40px)/.9 var(--heavy); letter-spacing: -.03em; }
+  .cap h2 .t small { display: block; font: 10px/1.4 var(--mono); letter-spacing: .16em; color: var(--dim); margin-top: 6px; }
+
+  /* controls */
+  button { font: inherit; letter-spacing: inherit; text-transform: uppercase; color: var(--fg); background: var(--bg);
+           border: 1px solid var(--fg); padding: 12px 14px; cursor: pointer; text-align: left; }
+  button:hover { background: var(--fg); color: var(--bg); }
+  button:active { background: var(--red); border-color: var(--red); color: var(--bg); }
+  .go { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 16px; font-size: 14px; font-weight: 700; }
+  .go::after { content: ">>>"; }
+  .seg { display: inline-flex; border: 1px solid var(--fg); }
+  .seg button { border: 0; padding: 10px 14px; }
+  .seg button + button { border-left: 1px solid var(--fg); }
+  .seg button.on { background: var(--fg); color: var(--bg); }
+  .row { display: flex; gap: 10px; align-items: stretch; flex-wrap: wrap; }
+  .row > .go { flex: 1 1 220px; width: auto; }
+  textarea { width: 100%; background: transparent; color: var(--fg); border: 0; border-left: 3px solid var(--red);
+             font: italic 700 clamp(22px, 2.6vw, 34px)/1.15 var(--serif); text-transform: none; letter-spacing: 0;
+             padding: 4px 0 4px 16px; resize: vertical; margin-bottom: 18px; outline: none; }
+  textarea::placeholder { color: #333; }
+  .knob { display: grid; grid-template-columns: 96px 1fr 76px; gap: 14px; align-items: center; padding: 10px 0; border-top: 1px dashed var(--line); }
+  .knob span { color: var(--dim); font-size: 10px; letter-spacing: .16em; }
+  .knob output { text-align: right; font-size: 13px; }
+  .knob .seg { justify-self: start; }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 18px; background: transparent; cursor: pointer; }
+  input[type=range]::-webkit-slider-runnable-track { height: 2px; background: var(--fg); }
+  input[type=range]::-moz-range-track { height: 2px; background: var(--fg); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 18px; background: var(--red); border: 0; margin-top: -8px; }
+  input[type=range]::-moz-range-thumb { width: 12px; height: 18px; background: var(--red); border: 0; border-radius: 0; }
+
+  .pulse { font: 400 clamp(56px, 8vw, 110px)/.85 var(--heavy); letter-spacing: -.05em; margin: 6px 0 14px; }
+  .pulse small { font: 12px var(--mono); letter-spacing: .16em; color: var(--dim); margin-left: 8px; }
+  .ecg { height: 44px; margin-bottom: 14px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); overflow: hidden; }
+  .ecg svg { width: 200%; height: 100%; animation: ecg 3s linear infinite; animation-play-state: paused; }
+  .ecg.on svg { animation-play-state: running; }
+  .ecg path { fill: none; stroke: var(--fg); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+  .ecg.on path { stroke: var(--red); }
+  @keyframes ecg { to { transform: translateX(-50%); } }
+
+  /* tracklist */
+  .tracks { border-top: 2px solid var(--fg); }
+  .track { display: grid; grid-template-columns: 44px 1fr auto 44px; align-items: center; width: 100%; border: 0;
+           border-bottom: 1px solid var(--line); padding: 0; text-align: left; }
+  .track > * { padding: 14px 0; }
+  .track .i { color: var(--dim); padding-left: 2px; }
+  .track .nm { font: 400 clamp(18px, 2vw, 26px)/1 var(--heavy); letter-spacing: -.02em; }
+  .track .d { color: var(--dim); padding-right: 14px; }
+  .track .p { text-align: center; border-left: 1px solid var(--line); }
+  .track:hover .i, .track:hover .d { color: var(--bg); }
+  .track.on { background: var(--red); color: var(--bg); }
+  .track.on .i, .track.on .d { color: var(--bg); }
+  .drop { display: block; margin-top: 14px; border: 1px dashed var(--dim); padding: 16px; text-align: center; cursor: pointer; color: var(--dim); letter-spacing: .16em; }
+  .drop:hover { color: var(--fg); border-color: var(--fg); }
+  .drop input { display: none; }
+
+  .lados { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+  .lado { min-height: 120px; display: flex; flex-direction: column; justify-content: space-between; }
+  .lado b { font: 400 54px/.85 var(--heavy); letter-spacing: -.04em; }
+  .lado span { font-size: 10px; letter-spacing: .14em; opacity: .7; }
+  .sub { font-size: 10px; letter-spacing: .18em; color: var(--dim); margin: 18px 0 8px; }
+  .sub::before { content: "/// "; color: var(--red); }
+  .sirenas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .sirenas button { text-align: center; padding: 12px 4px; }
+
+  /* hazard stop bar */
+  .stop { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+          height: 72px; border: 0; border-top: 2px solid var(--red); background: var(--bg); padding: 0; cursor: pointer; }
+  .stop .haz { height: 100%; background: repeating-linear-gradient(-45deg, var(--red) 0 14px, var(--bg) 14px 28px); opacity: .9; }
+  .stop .lbl { padding: 0 28px; font: 400 32px/1 var(--heavy); letter-spacing: .02em; color: var(--red); }
+  .stop:hover { background: var(--red); }
+  .stop:hover .lbl { color: var(--bg); }
+  #estado { position: fixed; right: 20px; bottom: 82px; z-index: 41; font-size: 10px; letter-spacing: .16em; color: var(--dim); background: var(--bg); padding: 4px 8px; border: 1px solid var(--line); }
+  #estado:empty { display: none; }
+
+  @media (max-width: 980px) {
+    .c-voz, .c-lat, .c-can, .c-lab { grid-column: 1 / -1; }
+    .cap + .cap { border-left: 0; }
+    .deck { grid-template-columns: 1fr 1fr; }
+    .deck div:nth-child(2) { border-right: 0; }
+    .mast { grid-template-columns: 1fr; }
+    .mast aside { text-align: left; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="ticker">
+    <span>[ VOL.01 ] &nbsp; VIGIA &nbsp;/&nbsp; STEAM DECK LCD &nbsp;/&nbsp; <b>28DE:1205</b></span>
+    <span class="link" id="link"><i></i><b>ENLACE</b> &nbsp;HIDRAW2</span>
+    <span>REV 0.3 &nbsp;///&nbsp; 2026</span>
+  </div>
+
+  <header class="mast">
+    <h1>Haptica<em>vox</em></h1>
+    <aside>
+      DOS ACTUADORES<br>
+      BAJO EL VIDRIO<br>
+      <b>NINGUNA BOCINA ®</b>
+    </aside>
+  </header>
+
+  <div class="deck">
+    <div>FIRMWARE<data>~4075 MUESTRAS/S</data></div>
+    <div>RANGO REAL<data>100 — 2000 HZ</data></div>
+    <div>ZONA FUERTE<data>850 — 1350 HZ</data></div>
+    <div>ENLACE USB<data>1,9 MS / ORDEN</data><div class="barcode"></div></div>
+  </div>
+
+  <section class="monitor" aria-live="polite">
+    <span class="lbl" id="monLbl">[ MONITOR — EN ESPERA ]</span>
+    <div class="ch" id="chI">
+      <header><span>CANAL 0 / IZQ</span><span>BAJO · F1</span></header>
+      <output id="nIzq" class="off">OFF</output>
+    </div>
+    <div class="ch" id="chD">
+      <header><span>CANAL 1 / DER</span><span>MELODIA · F2</span></header>
+      <output id="nDer" class="off">OFF</output>
+    </div>
+    <div class="now">
+      <span class="tag"><span id="ahoraTag">IDLE</span> <span id="origen" class="origen"></span></span>
+      <div>
+        <div id="ahoraNombre">SIN SEÑAL</div>
+        <div class="barra" style="margin-top:6px"><i id="barra"></i></div>
+      </div>
+      <span id="reloj">0:00 / 0:00</span>
+    </div>
+  </section>
+
+  <div class="grid">
+
+    <section class="cap c-voz">
+      <h2><span class="n">01</span><span class="t">Voz<small>TEXTO → ESPEAK → LPC → F1 IZQ / F2 DER</small></span></h2>
+      <textarea id="texto" rows="2" placeholder="Escribe algo y el Deck lo dice.">Hola Andres, soy el Steam Deck y hablo con los trackpads.</textarea>
+      <div class="row">
+        <button class="go" id="hablar">Decir</button>
+        <span class="seg"><button data-voz="es-419" class="on">MX</button><button data-voz="es">ES</button><button data-voz="en-us">EN</button></span>
+      </div>
+      <div class="knob" style="margin-top:14px"><span>VELOCIDAD</span><input id="vel" type="range" min="80" max="220" step="10" value="130"><output id="velV"></output></div>
+    </section>
+
+    <section class="cap c-lat">
+      <h2><span class="n">02</span><span class="t">Latido<small>LUB-DUB EN LOS DOS PADS</small></span></h2>
+      <div class="pulse"><span id="bpmBig">70</span><small>LPM</small></div>
+      <div class="ecg" id="ecg"><svg viewBox="0 0 400 44" preserveAspectRatio="none"><path d="M0 26 H40 l6 -4 l6 4 H70 l4 6 l6 -28 l6 34 l4 -12 H120 l10 -6 l10 6 H200 H240 l6 -4 l6 4 H270 l4 6 l6 -28 l6 34 l4 -12 H320 l10 -6 l10 6 H400"/></svg></div>
+      <button class="go" id="latido">Latir</button>
+      <div class="knob" style="margin-top:14px"><span>PULSO</span><input id="bpm" type="range" min="40" max="180" step="5" value="70"><output id="bpmV"></output></div>
+      <div class="knob"><span>GOLPE</span><input id="lhz" type="range" min="60" max="300" step="10" value="150"><output id="lhzV"></output></div>
+    </section>
+
+    <section class="cap c-can">
+      <h2><span class="n">03</span><span class="t">Canciones<small>MIDI → MELODIA DER / BAJO IZQ · TRANSPOSICION AUTO</small></span></h2>
+      <div class="tracks" id="canciones"></div>
+      <label class="drop">[ + ] SUBIR UN .MID<input type="file" id="archivo" accept=".mid,.midi,audio/midi"></label>
+    </section>
+
+    <section class="cap c-lab">
+      <h2><span class="n">04</span><span class="t">Laboratorio<small>CALIBRACION Y PRUEBAS</small></span></h2>
+      <div class="lados">
+        <button class="lado" data-lado="0"><b>IZQ</b><span>MOTOR 0 · 660 HZ · 1 S</span></button>
+        <button class="lado" data-lado="1"><b>DER</b><span>MOTOR 1 · 660 HZ · 1 S</span></button>
+      </div>
+      <button id="ambos" style="width:100%">Los dos a la vez</button>
+
+      <div class="sub">CONTROLES</div>
+      <div class="knob"><span>VOLUMEN</span><input id="gain" type="range" min="-30" max="0" step="1" value="0"><output id="gainV"></output></div>
+      <div class="knob"><span>FRECUENCIA</span><input id="hz" type="range" min="60" max="2000" step="10" value="660"><output id="hzV"></output></div>
+      <div class="knob"><span>MOTOR</span><span class="seg"><button data-sel="0" class="on">IZQ</button><button data-sel="1">DER</button></span><span></span></div>
+
+      <div class="sub">PRUEBAS</div>
+      <div class="row">
+        <button class="go" id="tono" style="font-size:12px">Tono</button>
+        <button class="go" id="barrido" style="font-size:12px">Barrido 100—2K</button>
+      </div>
+      <div class="sub">SIRENA · ACTUALIZACION</div>
+      <div class="sirenas">
+        <button data-paso="5">5 MS</button><button data-paso="10">10 MS</button><button data-paso="20">20 MS</button><button data-paso="50">50 MS</button>
+      </div>
+    </section>
+
+    <section class="cap c-api" id="api">
+      <h2><span class="n">05</span><span class="t">API<small>HTTP + JSON · BEARER TOKEN · RED DE CASA Y TAILNET</small></span></h2>
+
+      <div class="gate" id="gateNuevo" hidden>
+        <p class="gate-txt">La API esta cerrada. Genera el token para abrirla: lo que haga sonar el Deck, desde aqui o desde fuera, lo va a pedir.</p>
+        <button class="gen" id="generar"><span>GENERAR TOKEN</span><span>&gt;&gt;&gt;</span></button>
+      </div>
+
+      <div class="gate" id="gatePegar" hidden>
+        <p class="gate-txt">Ya hay un token. Pegalo para desbloquear este navegador. Esta en el Deck, en <code>~/.config/hapticos/token</code>.</p>
+        <div class="row"><input id="tokIn" class="tok-in" placeholder="hx_..." autocomplete="off" spellcheck="false"><button class="go" id="desbloquear" style="flex:0 0 220px">Desbloquear</button></div>
+      </div>
+
+      <div id="apiDocs" hidden>
+      <div class="tokbar">
+        <span class="sub" style="margin:0">TOKEN</span>
+        <code id="tokShow">hx_••••••••••••</code>
+        <button id="tokVer">Mostrar</button>
+        <button id="tokCopiar">Copiar export</button>
+        <button id="tokNuevo">Regenerar</button>
+      </div>
+      <label class="switch" id="pantallaSw">
+        <input type="checkbox" id="pantalla">
+        <span class="sw-box" aria-hidden="true"></span>
+        <span class="sw-txt">MOSTRAR LOS MENSAJES EN LA PANTALLA DEL DECK<small>Una franja arriba del fondo vivo con lo que suena y quien lo mando. Vale para todos, se guarda en el Deck.</small></span>
+        <span class="sw-st" id="pantallaSt">--</span>
+      </label>
+      <div class="api-intro">
+        <div>
+          <div class="sub" style="margin-top:0">BASE</div>
+          <div class="base">http://<span class="host"></span>/api/v1</div>
+        </div>
+        <div>
+          Todo lo que se manda a reproducir <b>corta lo que estuviera sonando</b> y aparece en el monitor de arriba con la marca
+          <b>VIA API</b> y la IP de quien lo pidio. Las llamadas de reproduccion responden al instante; con
+          <b>?esperar=1</b> la respuesta llega cuando termina, para encadenar cosas desde un script o un agente.
+          Las respuestas son JSON: <b>{"ok":true, ...}</b> o <b>{"ok":false, "error":"..."}</b>. Todo <b>POST</b> lleva
+          <b>Authorization: Bearer $HX_TOKEN</b> (o <b>?token=</b>); leer el estado y la lista es libre. Primero copia el export de arriba.
+        </div>
+      </div>
+
+      <div class="ep"><span class="m post">POST</span><span class="r">/decir</span>
+        <div class="x">Dice un texto con los trackpads (max 400 caracteres). JSON <code>{texto, voz, vel, gain}</code>, o el texto plano
+          como cuerpo con las opciones en la URL. <code>voz</code>: voz de espeak-ng (<code>es-419</code> por defecto, <code>es</code>, <code>en-us</code>...).
+          <code>vel</code>: 80-300 palabras/min. <code>gain</code>: -30 a 0 dB.
+<pre>curl -X POST -H "Authorization: Bearer $HX_TOKEN" http://<span class="host"></span>/api/v1/decir \
+  -H 'Content-Type: application/json' \
+  -d '{"texto":"se cayo la oficina","vel":130}'
+
+curl -X POST -H "Authorization: Bearer $HX_TOKEN" 'http://<span class="host"></span>/api/v1/decir?voz=es-419&amp;esperar=1' --data-binary 'hola'</pre></div></div>
+
+      <div class="ep"><span class="m post">POST</span><span class="r">/midi</span>
+        <div class="x">Reproduce un MIDI que mandas en el cuerpo (crudo o multipart en el campo <code>archivo</code>, max 2 MB).
+          Parametros: <code>nombre</code> (titulo en el monitor), <code>guardar=1</code> (lo agrega a la lista), <code>mono=1</code> (solo melodia en los dos motores),
+          <code>gain</code>, <code>esperar=1</code>. Responde duracion y numero de notas.
+<pre>curl -X POST -H "Authorization: Bearer $HX_TOKEN" 'http://<span class="host"></span>/api/v1/midi?nombre=tetris&amp;guardar=1' \
+  -H 'Content-Type: audio/midi' --data-binary @tetris.mid</pre></div></div>
+
+      <div class="ep"><span class="m post">POST</span><span class="r">/tocar</span>
+        <div class="x">Toca una cancion de la lista por nombre. JSON <code>{nombre, gain, mono}</code>.
+<pre>curl -X POST -H "Authorization: Bearer $HX_TOKEN" http://<span class="host"></span>/api/v1/tocar -d '{"nombre":"bosque-perdido"}'</pre></div></div>
+
+      <div class="ep"><span class="m post">POST</span><span class="r">/nota</span>
+        <div class="x">Una nota corta, para entrada en vivo (teclado, pads). JSON <code>{nota, hz, ms, lado, gain, etiqueta}</code>:
+          <code>nota</code> MIDI (60 = C4, se pliega por octavas a 100-2000 Hz) o <code>hz</code>; <code>ms</code> 180 por defecto;
+          sin <code>lado</code> suena en los dos. <code>etiqueta</code> es el texto del monitor.
+<pre>curl -X POST -H "Authorization: Bearer $HX_TOKEN" http://<span class="host"></span>/api/v1/nota -d '{"nota":81,"etiqueta":"tecla A"}'</pre></div></div>
+
+      <div class="ep"><span class="m post">POST</span><span class="r">/latido</span>
+        <div class="x">Latido en los dos pads. JSON <code>{bpm, hz, gain, seg}</code>: 30-200 lpm, golpe 40-400 Hz,
+          <code>seg</code> = duracion (0 o ausente = hasta que se detenga).
+<pre>curl -X POST -H "Authorization: Bearer $HX_TOKEN" http://<span class="host"></span>/api/v1/latido -d '{"bpm":90,"seg":10}'</pre></div></div>
+
+      <div class="ep"><span class="m post">POST</span><span class="r">/detener</span>
+        <div class="x">Corta lo que este sonando y apaga los dos actuadores.
+<pre>curl -X POST -H "Authorization: Bearer $HX_TOKEN" http://<span class="host"></span>/api/v1/detener</pre></div></div>
+
+      <div class="ep"><span class="m">GET</span><span class="r">/estado</span>
+        <div class="x">Lo que suena ahora: <code>{tipo, titulo, origen, pos, len, izq, der}</code>. <code>tipo</code> vacio = en silencio.
+          <code>izq</code>/<code>der</code>: nota (MIDI) o frecuencia en Hz (voz, latido, pruebas).
+<pre>curl http://<span class="host"></span>/api/v1/estado
+{"tipo":"midi","titulo":"tienda","origen":"api 100.64.0.7","pos":12.4,"len":60,"izq":"A4","der":"E6"}</pre></div></div>
+
+      <div class="ep"><span class="m post">POST</span><span class="r">/pantalla</span>
+        <div class="x">Prende o apaga la franja de mensajes en la pantalla del Deck: <code>{"mostrar": true|false}</code>.
+          <code>GET /pantalla</code> y el campo <code>pantalla</code> de <code>/estado</code> dicen como esta.
+<pre>curl -X POST -H "Authorization: Bearer $HX_TOKEN" http://<span class="host"></span>/api/v1/pantalla -d '{"mostrar":false}'</pre></div></div>
+
+      <div class="ep"><span class="m">GET</span><span class="r">/canciones</span>
+        <div class="x">La lista: <code>[{nombre, seg}]</code>.</div></div>
+
+      <div class="ep"><span class="m post">POST</span><span class="r">/canciones</span>
+        <div class="x">Guarda un MIDI en la lista sin tocarlo (mismo cuerpo que <code>/midi</code>, <code>?nombre=</code> opcional).</div></div>
+
+      <div class="ep"><span class="m post">POST</span><span class="r">/prueba/{tono|ambos|barrido|sirena}</span>
+        <div class="x">Las pruebas del laboratorio. JSON <code>{lado, hz, ms, gain, paso, desde, hasta}</code>; lado 0 = izquierdo, 1 = derecho.
+          Las frecuencias se limitan a 2000 Hz.</div></div>
+
+      <div class="api-foot" id="apiFoot"><span>LIMITES · GANANCIA MAXIMA 0 DB · 100-2000 HZ · UNA COSA A LA VEZ</span><span>CORS ABIERTO · RED LOCAL</span></div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<button class="stop" id="stop"><span class="haz"></span><span class="lbl">DETENER</span><span class="haz"></span></button>
+<div id="estado"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
+const gain = $('#gain'), hz = $('#hz'), vel = $('#vel'), bpm = $('#bpm'), lhz = $('#lhz');
+let motor = 0, vozSel = 'es-419';
+// token: from ?token= once, then localStorage
+let token = localStorage.getItem('hx_token') || '';
+{ const u = new URL(location.href); const t = u.searchParams.get('token');
+  if (t) { token = t; localStorage.setItem('hx_token', t); u.searchParams.delete('token'); history.replaceState(null, '', u); } }
+const auth = () => token ? { Authorization: 'Bearer ' + token } : {};
+const lado = n => n ? 'DER' : 'IZQ';
+
+function pintar() {
+  $('#gainV').textContent = gain.value + ' DB';
+  $('#hzV').textContent = hz.value + ' HZ';
+  $('#velV').textContent = vel.value + ' PPM';
+  $('#bpmV').textContent = bpm.value + ' LPM';
+  $('#lhzV').textContent = lhz.value + ' HZ';
+  $('#bpmBig').textContent = bpm.value;
+  $('#ecg svg').style.animationDuration = (60 / bpm.value * 2) + 's';
+}
+[gain, hz, vel, bpm, lhz].forEach(i => i.oninput = pintar); pintar();
+
+let tEstado;
+async function mandar(ruta, datos = {}, texto = '') {
+  $('#estado').textContent = '>>> ' + texto;
+  try {
+    const r = await fetch('/api/v1/' + ruta, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Origen': 'panel', ...auth() },
+      body: JSON.stringify({ gain: +gain.value, ...datos }) });
+    if (r.status === 401) { $('#estado').textContent = '[ SIN TOKEN · VER 05 API ]'; apiInit(); }
+    else if (!r.ok) $('#estado').textContent = '[ ERROR ] ' + ((await r.json().catch(() => ({}))).error || r.status);
+  } catch (e) { $('#estado').textContent = '[ SIN ENLACE CON EL DECK ]'; }
+  clearTimeout(tEstado); tEstado = setTimeout(() => $('#estado').textContent = '', 2500);
+}
+
+$$('[data-lado]').forEach(b => b.onclick = () => mandar('prueba/tono', { lado: +b.dataset.lado, hz: 660, ms: 1000 }, 'TONO ' + lado(+b.dataset.lado)));
+$$('[data-sel]').forEach(b => b.onclick = () => { motor = +b.dataset.sel; $$('[data-sel]').forEach(x => x.classList.toggle('on', x === b)); });
+$$('[data-voz]').forEach(b => b.onclick = () => { vozSel = b.dataset.voz; $$('[data-voz]').forEach(x => x.classList.toggle('on', x === b)); });
+$$('[data-paso]').forEach(b => b.onclick = () => mandar('prueba/sirena', { lado: motor, paso: +b.dataset.paso }, 'SIRENA ' + b.dataset.paso + ' MS ' + lado(motor)));
+$('#ambos').onclick = () => mandar('prueba/ambos', {}, 'LOS DOS');
+$('#tono').onclick = () => mandar('prueba/tono', { lado: motor, hz: +hz.value, ms: 2000 }, hz.value + ' HZ ' + lado(motor));
+$('#barrido').onclick = () => mandar('prueba/barrido', { lado: motor }, 'BARRIDO ' + lado(motor));
+$('#hablar').onclick = () => mandar('decir', { texto: $('#texto').value, voz: vozSel, vel: +vel.value }, 'HABLANDO');
+$('#latido').onclick = () => mandar('latido', { bpm: +bpm.value, hz: +lhz.value }, 'LATIDO ' + bpm.value + ' LPM');
+$('#stop').onclick = () => mandar('detener', {}, 'DETENIDO');
+
+const bonito = n => n.replace(/[-_]+/g, ' ');
+const mmss = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+
+async function cargar() {
+  const lista = await (await fetch('/api/v1/canciones')).json();
+  const c = $('#canciones'); c.innerHTML = '';
+  lista.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.className = 'track'; b.dataset.nombre = s.nombre;
+    b.innerHTML = '<span class="i"></span><span class="nm"></span><span class="d"></span><span class="p">&gt;</span>';
+    b.querySelector('.i').textContent = String(i + 1).padStart(2, '0');
+    b.querySelector('.nm').textContent = bonito(s.nombre);
+    b.querySelector('.d').textContent = mmss(s.seg);
+    b.onclick = () => mandar('tocar', { nombre: s.nombre }, 'TOCANDO ' + bonito(s.nombre));
+    c.appendChild(b);
+  });
+}
+
+$('#archivo').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('archivo', f);
+  $('#estado').textContent = '>>> SUBIENDO';
+  const r = await fetch('/api/v1/canciones', { method: 'POST', body: fd, headers: auth() });
+  $('#estado').textContent = r.ok ? '>>> SUBIDA' : '[ ERROR ] ' + ((await r.json().catch(() => ({}))).error || r.status);
+  e.target.value = ''; cargar();
+};
+
+function canal(out, ch, v) {
+  const on = v && v !== '--';
+  out.textContent = on ? v : 'OFF';
+  out.classList.toggle('off', !on);
+  ch.classList.toggle('vivo', on);
+}
+
+async function sondear() {
+  try {
+    const e = await (await fetch('/api/v1/estado')).json();
+    $('#link').classList.add('ok');
+    const activo = !!e.tipo;
+    const api = activo && e.origen && e.origen !== 'panel';
+    $('#ecg').classList.toggle('on', e.tipo === 'latido');
+    $$('.track').forEach(b => b.classList.toggle('on', e.tipo === 'midi' && b.dataset.nombre === e.titulo));
+    const tags = { midi: 'MIDI', voz: 'VOZ', latido: 'PULSO', prueba: 'PRUEBA', nota: 'NOTA', aviso: 'AVISO' };
+    $('#ahoraTag').textContent = activo ? tags[e.tipo] || e.tipo.toUpperCase() : 'IDLE';
+    $('#origen').textContent = api ? 'VIA ' + e.origen.replace(/ \(mcp\)$/, '').toUpperCase() : '';
+    $('#origen').classList.toggle('si', api);
+    $('#monLbl').textContent = activo ? '[ MONITOR — EN VIVO ]' : '[ MONITOR — EN ESPERA ]';
+    $('#ahoraNombre').textContent = !activo ? 'SIN SEÑAL' : e.tipo === 'voz' ? '« ' + e.titulo + ' »' : bonito(e.titulo);
+    $('#reloj').textContent = e.len ? mmss(e.pos) + ' / ' + mmss(e.len) : (activo ? mmss(e.pos) + ' / ∞' : '0:00 / 0:00');
+    $('#barra').style.width = e.len ? Math.min(100, 100 * e.pos / e.len) + '%' : '0';
+    canal($('#nIzq'), $('#chI'), activo ? e.izq : '');
+    canal($('#nDer'), $('#chD'), activo ? e.der : '');
+  } catch { $('#link').classList.remove('ok'); }
+}
+// ---- API section: gate until there is a token ----
+let verTok = false;
+function pintarTok() {
+  $('#tokShow').textContent = verTok ? token : token.slice(0, 5) + '•'.repeat(18) + token.slice(-4);
+  $('#tokVer').textContent = verTok ? 'Ocultar' : 'Mostrar';
+}
+async function apiInit() {
+  let info = { existe: false, valido: false };
+  try { info = await (await fetch('/api/v1/token', { headers: auth() })).json(); } catch {}
+  if (token && !info.valido) { token = ''; localStorage.removeItem('hx_token'); }
+  $('#gateNuevo').hidden = info.existe;
+  $('#gatePegar').hidden = !info.existe || info.valido;
+  $('#apiDocs').hidden = !info.valido;
+  if (info.valido) { pintarTok(); cargarPantalla(); }
+}
+async function pedirToken() {
+  const r = await fetch('/api/v1/token', { method: 'POST', headers: auth() });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { $('#estado').textContent = '[ ERROR ] ' + (j.error || r.status); return; }
+  token = j.token; localStorage.setItem('hx_token', token); verTok = true; apiInit();
+}
+async function cargarPantalla() {
+  try {
+    const j = await (await fetch('/api/v1/pantalla')).json();
+    $('#pantalla').checked = !!j.mostrar; pintarPantalla();
+  } catch {}
+}
+function pintarPantalla() { $('#pantallaSt').textContent = $('#pantalla').checked ? 'ON' : 'OFF'; }
+$('#pantalla').onchange = async e => {
+  pintarPantalla();
+  const r = await fetch('/api/v1/pantalla', { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth() },
+    body: JSON.stringify({ mostrar: e.target.checked }) });
+  if (!r.ok) { e.target.checked = !e.target.checked; pintarPantalla(); $('#estado').textContent = '[ ERROR ] ' + r.status; }
+  else $('#estado').textContent = '>>> PANTALLA ' + (e.target.checked ? 'ON' : 'OFF');
+};
+$('#generar').onclick = pedirToken;
+$('#tokNuevo').onclick = () => { if (confirm('El token actual deja de servir en todos lados. ¿Regenerar?')) pedirToken(); };
+$('#desbloquear').onclick = () => { token = $('#tokIn').value.trim(); localStorage.setItem('hx_token', token); apiInit(); };
+$('#tokIn').onkeydown = e => { if (e.key === 'Enter') $('#desbloquear').click(); };
+$('#tokVer').onclick = () => { verTok = !verTok; pintarTok(); };
+$('#tokCopiar').onclick = async () => {
+  const txt = 'export HX_TOKEN=' + token;
+  try { await navigator.clipboard.writeText(txt); } catch { prompt('Copia esto:', txt); return; }
+  $('#estado').textContent = '>>> EXPORT COPIADO';
+};
+apiInit();
+// API docs: fill in this host
+$$('.host').forEach(n => n.textContent = location.host);
+cargar(); setInterval(sondear, 120);
+</script>
+</body>
+</html>
