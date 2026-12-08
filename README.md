@@ -70,7 +70,7 @@ Se manda con `ioctl(HIDIOCSFEATURE)` y no hace falta `sudo`, porque `hidraw` ya 
 | **MIDI** | Separa melodia y bajo por canal: la **melodia va al derecho** y el **bajo al izquierdo**. Transpone cada voz por octavas hacia la zona fuerte, quita la percusion y separa las notas repetidas. |
 | **VOZ** | `espeak-ng` → LPC cada 10 ms → los dos primeros formantes. **F1 va al izquierdo y F2 al derecho**, un tono por motor, asi ninguno reparte su fuerza. Las sibilantes salen como rafagas agudas. |
 | **LATIDO** | *Lub-dub* en los dos trackpads, de 30 a 200 latidos por minuto. |
-| **AVISOS** | `exito` · `error` · `atencion` · `pregunta`: sonidos cortos sin palabras. |
+| **AVISOS** | `exito` · `error` · `atencion` · `pregunta` · `droide`: sonidos cortos sin palabras. `droide` son pitidos y trinos de robot, distintos cada vez. |
 | **PANTALLA** | Una franja con la estetica del panel, encima del video de fondo: quien manda, que suena y en que va. |
 
 ---
@@ -173,5 +173,9 @@ scp bin/panel deck:~/haptic/panel.new && ssh deck 'mv ~/haptic/panel.new ~/hapti
 
 - [os6/nospeaker](https://github.com/os6/nospeaker): la idea de la voz por formantes, en el trackpad de la MacBook.
 - [CrazyCritic89/SteamHapticsSinger](https://github.com/CrazyCritic89/SteamHapticsSinger): el comando `0xEA` del Deck. Aqui corregimos el calculo de la frecuencia, que en ese proyecto desafina un poco.
+
+### `///` LICENCIA
+
+[MIT](LICENSE). Gratis: si quieres que tu Steam Deck hable, es tuyo.
 
 <p align="center"><br><code>HAPTICA·VOX &nbsp;///&nbsp; NINGUNA BOCINA ® &nbsp;///&nbsp; 2026</code></p>

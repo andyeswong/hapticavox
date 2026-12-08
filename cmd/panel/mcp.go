@@ -3,7 +3,7 @@ package main
 // MCP server (streamable HTTP transport, JSON responses only) so any agent of
 // the fleet can talk to Andres through the Deck's trackpads.
 //
-//	claude mcp add --transport http --scope user deck http://100.114.119.32:8484/mcp \
+//	claude mcp add --transport http --scope user deck http://deck:8484/mcp \
 //	  --header "Authorization: Bearer hx_..."
 //
 // Agent messages queue behind each other (they never cut one another); the
@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand"
 	"net/http"
 	"path/filepath"
 	"sort"
@@ -72,9 +73,9 @@ var mcpTools = []tool{
 			"vel":   map[string]any{"type": "integer", "description": "Palabras por minuto, 80-220 (defecto 130)."},
 		}, "texto", "de")},
 	{Name: "aviso", Title: "Sonido de aviso",
-		Description: "Un sonido corto sin palabras para llamar la atencion de Andres: exito (arpegio que sube), error (baja y termina en un golpe grave), atencion (tres toques), pregunta (dos notas que suben).",
+		Description: "Un sonido corto sin palabras para llamar la atencion de Andres: exito (arpegio que sube), error (baja y termina en un golpe grave), atencion (tres toques), pregunta (dos notas que suben), droide (pitidos y trinos de robot, distintos cada vez).",
 		InputSchema: obj(map[string]any{
-			"tipo": map[string]any{"type": "string", "enum": []string{"exito", "error", "atencion", "pregunta"}},
+			"tipo": map[string]any{"type": "string", "enum": []string{"exito", "error", "atencion", "pregunta", "droide"}},
 			"de":   deProp,
 		}, "tipo", "de")},
 	{Name: "tocar_cancion", Title: "Tocar una cancion MIDI",
@@ -135,6 +136,44 @@ var cues = map[string][][2]float64{
 	"error":    {{1175, 140}, {0, 40}, {880, 160}, {0, 40}, {196, 380}},
 	"atencion": {{1319, 120}, {0, 90}, {1319, 120}, {0, 90}, {1319, 200}},
 	"pregunta": {{988, 150}, {0, 50}, {1319, 260}},
+}
+
+// droidCue makes a short robot chatter: 5-8 syllables of glides, trills and
+// blips, all inside the loud band of the actuators (~800-1990 Hz), different
+// every time. Steps are {hz, ms}; glides are written as 10 ms steps.
+func droidCue(seed int64) [][2]float64 {
+	r := rand.New(rand.NewSource(seed))
+	between := func(a, b float64) float64 { return a + r.Float64()*(b-a) }
+	var steps [][2]float64
+	glide := func(from, to, ms float64) {
+		n := int(ms / 10)
+		for i := 0; i <= n; i++ {
+			t := float64(i) / float64(n)
+			steps = append(steps, [2]float64{from * math.Pow(to/from, t), 10})
+		}
+	}
+	syl := 5 + r.Intn(4)
+	for i := 0; i < syl; i++ {
+		switch r.Intn(5) {
+		case 0, 1: // glide up
+			glide(between(820, 1150), between(1500, 1980), between(70, 160))
+		case 2: // glide down
+			glide(between(1500, 1980), between(820, 1100), between(70, 150))
+		case 3: // trill between two close notes
+			a, b := between(1050, 1350), between(1450, 1800)
+			for k, n := 0, 4+r.Intn(5); k < n; k++ {
+				if k%2 == 0 {
+					steps = append(steps, [2]float64{a, 25})
+				} else {
+					steps = append(steps, [2]float64{b, 25})
+				}
+			}
+		default: // blip
+			steps = append(steps, [2]float64{between(1200, 1950), between(35, 60)})
+		}
+		steps = append(steps, [2]float64{0, between(25, 70)})
+	}
+	return steps
 }
 
 func registerMCP(mux *http.ServeMux, p *runner) {
@@ -277,8 +316,11 @@ func mcpCall(r *http.Request, p *runner, name string, raw json.RawMessage) map[s
 
 	case "aviso":
 		steps, ok := cues[a.Tipo]
+		if a.Tipo == "droide" {
+			steps, ok = droidCue(time.Now().UnixNano()), true
+		}
 		if !ok {
-			return textResult(true, "tipo de aviso desconocido %q: usa exito, error, atencion o pregunta", a.Tipo)
+			return textResult(true, "tipo de aviso desconocido %q: usa exito, error, atencion, pregunta o droide", a.Tipo)
 		}
 		mcpQueue.Lock()
 		defer mcpQueue.Unlock()
