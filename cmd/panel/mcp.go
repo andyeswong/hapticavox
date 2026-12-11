@@ -138,6 +138,9 @@ var cues = map[string][][2]float64{
 	"pregunta": {{988, 150}, {0, 50}, {1319, 260}},
 }
 
+// callCue announces a spoken message.
+var callCue = [][2]float64{{988, 110}, {0, 40}, {1319, 170}, {0, 220}}
+
 // droidCue makes a short robot chatter: 5-8 syllables of glides, trills and
 // blips, all inside the loud band of the actuators (~800-1990 Hz), different
 // every time. Steps are {hz, ms}; glides are written as 10 ms steps.
@@ -305,6 +308,8 @@ func mcpCall(r *http.Request, p *runner, name string, raw json.RawMessage) map[s
 		t0 := time.Now()
 		mcpQueue.Lock()
 		defer mcpQueue.Unlock()
+		// Two notes first: the voice is easy to miss if nobody is listening for it.
+		waitDone(ctx, playCue(p, "llamada", callCue, origen), 3*time.Second)
 		done, dur, err := playVoz(ctx, p, vozReq{Texto: a.Texto, Voz: a.Voz, Vel: a.Vel}, origen)
 		if err != nil {
 			return textResult(true, "no se pudo decir: %v", err)

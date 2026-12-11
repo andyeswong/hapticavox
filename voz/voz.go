@@ -27,6 +27,7 @@ const (
 	Hop    = 10 * time.Millisecond
 	f2Max  = 1990.0
 	floorD = -38.0 // frames quieter than this (dB below the loudest) are silent
+	quietG = -8.0  // gain of the quietest frame still played: the pads are weak, so speech is levelled
 )
 
 type Frame struct {
@@ -146,20 +147,34 @@ func Analyze(x []float64, rate int, gain int) []Frame {
 		rs = append(rs, r)
 	}
 
+	// One shouted syllable must not push the rest of the phrase down: levels are
+	// measured from a typically loud frame, and whatever is louder is simply at full.
+	var heard []float64
+	for _, r := range rs {
+		if r.f1 != 0 && r.db-maxDB >= floorD {
+			heard = append(heard, r.db)
+		}
+	}
+	ref := maxDB
+	if len(heard) > 0 {
+		sort.Float64s(heard)
+		ref = heard[len(heard)*7/10]
+	}
+
 	fr := make([]Frame, len(rs))
 	for i, r := range rs {
 		rel := r.db - maxDB
 		if rel < floorD || r.f1 == 0 {
 			continue
 		}
-		// map loudness range [floorD, 0] dB onto actuator gain [-24, 0]
-		lvl := int(math.Round(rel*24/-floorD)) + gain
+		// map the loudness range down to floorD onto actuator gain [quietG, 0]
+		lvl := int(math.Round(math.Min(r.db-ref, 0)*quietG/floorD)) + gain
 		switch {
 		case r.vc > 0.35:
 			fr[i].Kind = 'v'
 			fr[i].F1, fr[i].G1 = r.f1, clampGain(lvl)
-			// F2 is usually weaker than F1; keep it within 8 dB so it stays audible
-			d := math.Max(r.p2-r.p1, -8)
+			// F2 is usually weaker than F1; keep it within 5 dB so it stays audible
+			d := math.Max(r.p2-r.p1, -5)
 			fr[i].F2, fr[i].G2 = math.Min(r.f2, f2Max), clampGain(lvl+int(math.Round(d)))
 		case r.zcr > 1800:
 			// hiss (s, f, j): a burst of high tone on the right only
@@ -168,8 +183,8 @@ func Analyze(x []float64, rate int, gain int) []Frame {
 		default:
 			// weak unvoiced or transition: keep the envelope, quieter
 			fr[i].Kind = 'v'
-			fr[i].F1, fr[i].G1 = r.f1, clampGain(lvl-6)
-			fr[i].F2, fr[i].G2 = math.Min(r.f2, f2Max), clampGain(lvl-6)
+			fr[i].F1, fr[i].G1 = r.f1, clampGain(lvl-5)
+			fr[i].F2, fr[i].G2 = math.Min(r.f2, f2Max), clampGain(lvl-5)
 		}
 	}
 	smooth(fr)
