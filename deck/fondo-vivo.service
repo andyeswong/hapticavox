@@ -8,6 +8,9 @@ ExecStartPre=/usr/bin/sleep 8
 ExecStart=/usr/bin/python3 %h/.local/bin/fondo-vivo.py
 Restart=always
 RestartSec=10
+# fondo-vivo.py pings WATCHDOG=1 every 2 s from its main loop; a hang stops the pings
+WatchdogSec=30
+NotifyAccess=main
 
 [Install]
 WantedBy=graphical-session.target

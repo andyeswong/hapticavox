@@ -25,8 +25,11 @@ import json
 import random
 import threading
 import time
+import collections
 import http.cookiejar
 import math
+import os
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -45,6 +48,7 @@ SWITCH_SECONDS = 5 * 60
 # If the playback position stops moving for this long, exit so systemd restarts us.
 # After a reboot the player could come up before GNOME settled and stay on one frame.
 STALL_SECONDS = 20
+HANG_SECONDS = 20   # main loop silent this long = hung (watchdog thread)
 
 ESTADO_URL = "http://127.0.0.1:8484/api/v1/estado"
 POLL_SECONDS = 0.15
@@ -93,7 +97,7 @@ def layout(cr, text, font, width=None, wrap=False, lines=1):
 
 
 def render_banner(e, width):
-    """The banner as PNG bytes, width x 210, in the panel's look."""
+    """The banner as a cairo surface, width x 210, in the panel's look."""
     W, H = width, 210
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
     cr = cairo.Context(surf)
@@ -160,9 +164,7 @@ def render_banner(e, width):
         cr.rectangle(0, y + 2, W, 2)
     cr.fill()
 
-    buf = io.BytesIO()
-    surf.write_to_png(buf)
-    return buf.getvalue()
+    return surf
 
 
 def avatar_surface(data):
@@ -179,7 +181,7 @@ def avatar_surface(data):
 
 
 def render_bubbles(agents, faces, width, phase):
-    """The bubble strip as PNG bytes, width x 190. agents: [{name, kind, url}] in display order."""
+    """The bubble strip as a cairo surface, width x 190. agents: [{name, kind, url}] in display order."""
     W, H = width, 190
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
     cr = cairo.Context(surf)
@@ -199,7 +201,10 @@ def render_bubbles(agents, faces, width, phase):
         elif a["kind"] == "bloqueado":
             col, alpha = AMBER, 1.0
         else:
-            col, alpha = FG, 0.55 + 0.45 * (0.5 + 0.5 * math.sin(phase * 2 * math.pi / 1.6))
+            # pulse by brightness, opaque: semi-transparent colour does not survive the raw
+            # (premultiplied) hand-off to the overlay, see pixbuf_from_surface
+            k = 0.5 + 0.5 * math.sin(phase * 2 * math.pi / 1.6)
+            col, alpha = tuple(d + (f - d) * (0.45 + 0.55 * k) for d, f in zip(DIM, FG)), 1.0
         cr.set_source_rgba(*col, alpha)
         cr.arc(cx, cy, AV / 2 + 6, 0, 2 * math.pi)
         cr.fill()
@@ -257,9 +262,7 @@ def render_bubbles(agents, faces, width, phase):
         cr.set_source_rgb(*FG)
         cr.move_to(cx - mw / 2, cy - mh / 2)
         PangoCairo.show_layout(cr, more)
-    buf = io.BytesIO()
-    surf.write_to_png(buf)
-    return buf.getvalue()
+    return surf
 
 
 class Freecanvas:
@@ -327,11 +330,41 @@ def who_shows_one(data):
     return out
 
 
-def pixbuf_from_png(data):
-    loader = GdkPixbuf.PixbufLoader.new_with_type("png")
-    loader.write(data)
-    loader.close()
-    return loader.get_pixbuf()
+def sd_notify(msg):
+    """Tell systemd we are alive. A hang that holds Python's lock stops this too, and systemd
+    (outside the process) is then the one that restarts us."""
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sk:
+            sk.sendto(msg.encode(), addr)
+    except OSError:
+        pass
+
+
+def pixbuf_from_surface(surf):
+    """cairo ARGB32 surface -> GdkPixbuf without decoding anything.
+
+    Going through PNG + GdkPixbuf.PixbufLoader called glycin (GNOME's image loader) several
+    times a second, and on 2026-12-13 it hung inside that call holding Python's lock: frozen
+    video, and not even the watchdog thread could run. Here the bytes are only reordered
+    (cairo BGRA -> RGBA). Cairo's colour is premultiplied and GdkPixbuf's is not, so partly
+    transparent colour comes out darker; the drawings keep partial alpha to black shadows and
+    dark tags, where that does not show.
+    """
+    surf.flush()
+    w, h, stride = surf.get_width(), surf.get_height(), surf.get_stride()
+    b = bytearray(surf.get_data())
+    b[0::4], b[2::4] = b[2::4], b[0::4]
+    wrapped = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(b)), GdkPixbuf.Colorspace.RGB, True, 8, w, h, stride)
+    # The copy owns plain C memory. The overlay frees the previous pixbuf on the video thread
+    # while holding its lock; if that pixbuf's bytes belonged to Python, freeing them needed
+    # Python's lock, held by the main loop waiting for the overlay's lock to set the next one:
+    # deadlock (2026-12-14, core dump: main thread in gst_gdk_pixbuf_overlay_set_property).
+    return wrapped.copy()
 
 
 class FondoVivo:
@@ -351,16 +384,10 @@ class FondoVivo:
         self.overlay.set_property("alpha", 0.0)
         self.overlay.set_property("offset-x", 0)
         self.overlay.set_property("offset-y", 0)
-        # agent bubbles along the bottom, also hidden until someone works
-        self.bubbles = Gst.ElementFactory.make("gdkpixbufoverlay", "bubbles")
-        self.bubbles.set_property("alpha", 0.0)
-        capas = Gst.Bin.new("capas")
-        capas.add(self.overlay)
-        capas.add(self.bubbles)
-        self.overlay.link(self.bubbles)
-        capas.add_pad(Gst.GhostPad.new("sink", self.overlay.get_static_pad("sink")))
-        capas.add_pad(Gst.GhostPad.new("src", self.bubbles.get_static_pad("src")))
-        self.player.set_property("video-filter", capas)
+        # One overlay carries both the banner (top) and the agent bubbles (bottom): see compose().
+        # Two gdkpixbufoverlay in a bin drew only the second one live (2026-12-13: the banner
+        # vanished while the bubbles showed), although the chain works with still images.
+        self.player.set_property("video-filter", self.overlay)
         # Queue the next uri just before the current one ends: gapless loop, no black frame
         self.player.connect("about-to-finish", self.on_about_to_finish)
         bus = self.player.get_bus()
@@ -373,8 +400,18 @@ class FondoVivo:
         self.last_seen = 0.0
         self.visible = False
         self.shown_agents = []
-        self.faces = {}
-        self.bubbles_on = False
+        self.faces = {}            # url -> cairo surface (or None if it would not decode); main loop only
+        self.face_bytes = {}       # url -> downloaded bytes waiting to be decoded in the main loop
+        self.banner_png = None     # what each layer wants on screen now, or None
+        self.bubbles_png = None
+        self.layer_on = False
+        # Pixbufs handed to the overlay, kept a few seconds. A pixbuf that passed through Python
+        # carries PyGObject data; whoever drops the last reference runs its cleanup, which needs
+        # Python's lock. When that was the video thread, inside the overlay's lock, while the main
+        # loop held Python's lock waiting for the overlay to take the next pixbuf: deadlock
+        # (2026-12-14, core dumps: gst_video_overlay_rectangle_free -> pygobject_data_free ->
+        # PyGILState_Ensure). Holding them here makes the last drop happen in the main loop.
+        self.handed = collections.deque(maxlen=16)
         self.phase0 = time.monotonic()
 
     # ---- video ----
@@ -396,6 +433,18 @@ class FondoVivo:
     def request_switch(self):
         self.switch_due = True
         return True
+
+    def beat(self):
+        self.heartbeat = time.monotonic()
+        sd_notify("WATCHDOG=1")   # systemd restarts us if these stop (WatchdogSec in the unit)
+        return True
+
+    def watchdog(self):
+        while True:
+            time.sleep(5)
+            if time.monotonic() - self.heartbeat > HANG_SECONDS:
+                print("fondo-vivo: el ciclo principal no responde, saliendo para reiniciar", flush=True)
+                os._exit(1)
 
     def check_stall(self):
         ok, pos = self.player.query_position(Gst.Format.TIME)
@@ -444,13 +493,18 @@ class FondoVivo:
         while True:
             try:
                 shown = who_shows(fc.agents())
+                # Only the bytes here. GdkPixbuf decodes through glycin on this GNOME, and using it
+                # from this thread while the main loop decoded the overlay deadlocked the whole
+                # program (2026-12-13: frozen video, main thread on a futex). Decoding happens in
+                # the main loop, in tick_bubbles.
                 for a in shown:
-                    if a["url"] and a["url"] not in self.faces:
+                    u = a["url"]
+                    if u and u not in self.faces and u not in self.face_bytes:
                         try:
-                            self.faces[a["url"]] = avatar_surface(fc.image(a["url"]))
+                            self.face_bytes[u] = fc.image(u)
                         except Exception as ex:
                             print(f"fondo-vivo: avatar de {a['name']}: {ex}", flush=True)
-                            self.faces[a["url"]] = None
+                            self.face_bytes[u] = b""
                 if failing:
                     print("fondo-vivo: Freecanvas contesta otra vez", flush=True)
                 failing = False
@@ -467,22 +521,24 @@ class FondoVivo:
         return False
 
     def tick_bubbles(self):
+        for u in list(self.face_bytes):
+            data = self.face_bytes.pop(u)
+            try:
+                self.faces[u] = avatar_surface(data) if data else None
+            except Exception as ex:
+                print(f"fondo-vivo: avatar {u}: {ex}", flush=True)
+                self.faces[u] = None
         if not self.shown_agents:
-            if self.bubbles_on:
-                self.bubbles.set_property("alpha", 0.0)
-                self.bubbles_on = False
+            if self.bubbles_png is not None:
+                self.bubbles_png = None
+                self.compose()
             return True
-        w, h = self.video_size()
         try:
-            png = render_bubbles(self.shown_agents, self.faces, w, time.monotonic() - self.phase0)
-            self.bubbles.set_property("offset-y", h - 190)
-            self.bubbles.set_property("pixbuf", pixbuf_from_png(png))
+            self.bubbles_png = render_bubbles(self.shown_agents, self.faces, self.video_width(), time.monotonic() - self.phase0)
         except Exception as ex:  # never let the bubbles take the wallpaper down
             print(f"fondo-vivo: burbujas fallo: {ex}", flush=True)
             return True
-        if not self.bubbles_on:
-            self.bubbles.set_property("alpha", 1.0)
-            self.bubbles_on = True
+        self.compose()
         return True
 
     # ---- banner ----
@@ -508,20 +564,52 @@ class FondoVivo:
             if key != self.last_key:
                 self.last_key = key
                 try:
-                    self.overlay.set_property("pixbuf", pixbuf_from_png(render_banner(e, w)))
+                    self.banner_png = render_banner(e, w)
                 except Exception as ex:  # never let the banner take the wallpaper down
                     print(f"fondo-vivo: banner fallo: {ex}", flush=True)
                     return False
-            if not self.visible:
-                self.overlay.set_property("alpha", 1.0)
                 self.visible = True
+                self.compose()
         elif self.visible:
             off = e is not None and not e.get("pantalla", True)
             if off or now - self.last_seen > LINGER_SECONDS:
-                self.overlay.set_property("alpha", 0.0)
+                self.banner_png = None
                 self.visible = False
                 self.last_key = None
+                self.compose()
         return False
+
+    def compose(self):
+        """Put the banner and/or the bubbles on the single overlay."""
+        banner, bubbles = self.banner_png, self.bubbles_png
+        try:
+            if banner is None and bubbles is None:
+                if self.layer_on:
+                    self.overlay.set_property("alpha", 0.0)
+                    self.layer_on = False
+                return
+            w, h = self.video_size()
+            if bubbles is None:
+                png, y = banner, 0
+            elif banner is None:
+                png, y = bubbles, h - 190
+            else:   # both: one frame-sized image (only while someone is speaking)
+                surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+                cr = cairo.Context(surf)
+                cr.set_source_surface(bubbles, 0, h - 190)
+                cr.paint()
+                cr.set_source_surface(banner, 0, 0)
+                cr.paint()
+                png, y = surf, 0
+            pb = pixbuf_from_surface(png)
+            self.handed.append(pb)
+            self.overlay.set_property("pixbuf", pb)
+            self.overlay.set_property("offset-y", y)
+            if not self.layer_on:
+                self.overlay.set_property("alpha", 1.0)
+                self.layer_on = True
+        except Exception as ex:  # never let the overlay take the wallpaper down
+            print(f"fondo-vivo: capa fallo: {ex}", flush=True)
 
     def run(self):
         self.player.set_property("uri", self.pick())
@@ -530,6 +618,11 @@ class FondoVivo:
         GLib.timeout_add_seconds(STALL_SECONDS // 2, self.check_stall)
         threading.Thread(target=self.poller, daemon=True).start()
         threading.Thread(target=self.agents_poller, daemon=True).start()
+        # check_stall runs in the main loop, so it cannot see the main loop itself hang. This
+        # thread does: no heartbeat for HANG_SECONDS -> exit, and systemd starts us again.
+        self.heartbeat = time.monotonic()
+        GLib.timeout_add_seconds(2, self.beat)
+        threading.Thread(target=self.watchdog, daemon=True).start()
         GLib.timeout_add(BUBBLE_FPS_MS, self.tick_bubbles)
         try:
             self.loop.run()
