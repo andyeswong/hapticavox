@@ -12,6 +12,12 @@ there (a switch in the panel's API section) turns the banner on or off for every
 The banner lives inside this pipeline (gdkpixbufoverlay), because GNOME Wayland gives no way to
 keep a separate window above a fullscreen one.
 
+Along the bottom it shows a bubble per Freecanvas agent that is working or needs Andres, with
+its avatar: white ring and moving dots while it works, amber when it is blocked on a prompt, red
+with a "!" when it asked for attention. It polls the board's agent list (/api/darrow/agents) of every workspace (x-fc-workspace) with
+a session it opens itself from ~/.config/hapticos/freecanvas.json ({"url": ..., "key": the
+board's passphrase}, mode 0600). Without that file the bubbles stay off and the rest works.
+
 Runs as the user service fondo-vivo.service. Stop it with: systemctl --user stop fondo-vivo
 """
 import io
@@ -19,6 +25,9 @@ import json
 import random
 import threading
 import time
+import http.cookiejar
+import math
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -46,6 +55,13 @@ BG = (10 / 255, 10 / 255, 10 / 255)
 FG = (234 / 255, 234 / 255, 234 / 255)
 DIM = (122 / 255, 122 / 255, 122 / 255)
 RED = (1.0, 42 / 255, 42 / 255)
+# agent bubbles (Freecanvas)
+FC_CONFIG = Path.home() / ".config/hapticos/freecanvas.json"
+AGENTS_POLL_SECONDS = 4
+BUBBLE_FPS_MS = 160          # redraw rate while bubbles are shown (dots and ring pulse)
+AV = 104                     # avatar diameter
+MAX_BUBBLES = 8
+AMBER = (1.0, 176 / 255, 32 / 255)
 TIPOS = {"voz": "VOZ", "midi": "MIDI", "latido": "PULSO", "prueba": "PRUEBA", "nota": "NOTA", "aviso": "AVISO"}
 
 
@@ -149,6 +165,168 @@ def render_banner(e, width):
     return buf.getvalue()
 
 
+def avatar_surface(data):
+    """JPEG/PNG bytes -> square cairo surface AV x AV (center crop)."""
+    loader = GdkPixbuf.PixbufLoader()
+    loader.write(data)
+    loader.close()
+    pb = loader.get_pixbuf()
+    w, h = pb.get_width(), pb.get_height()
+    side = min(w, h)
+    pb = pb.new_subpixbuf((w - side) // 2, (h - side) // 2, side, side).scale_simple(AV, AV, GdkPixbuf.InterpType.BILINEAR)
+    ok, png = pb.save_to_bufferv("png", [], [])
+    return cairo.ImageSurface.create_from_png(io.BytesIO(png))
+
+
+def render_bubbles(agents, faces, width, phase):
+    """The bubble strip as PNG bytes, width x 190. agents: [{name, kind, url}] in display order."""
+    W, H = width, 190
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+    cr = cairo.Context(surf)
+    pad, gap = 34, 30
+    shown = agents[:MAX_BUBBLES]
+    extra = len(agents) - len(shown)
+    cy = 22 + AV / 2
+    for i, a in enumerate(shown):
+        cx = pad + AV / 2 + i * (AV + gap)
+        # soft shadow so the bubble reads over any video
+        cr.set_source_rgba(0, 0, 0, 0.45)
+        cr.arc(cx, cy + 4, AV / 2 + 10, 0, 2 * math.pi)
+        cr.fill()
+        # ring: working pulses white, blocked amber, attention red
+        if a["kind"] == "atencion":
+            col, alpha = RED, 1.0
+        elif a["kind"] == "bloqueado":
+            col, alpha = AMBER, 1.0
+        else:
+            col, alpha = FG, 0.55 + 0.45 * (0.5 + 0.5 * math.sin(phase * 2 * math.pi / 1.6))
+        cr.set_source_rgba(*col, alpha)
+        cr.arc(cx, cy, AV / 2 + 6, 0, 2 * math.pi)
+        cr.fill()
+        # avatar, or the initial if it is not downloaded yet
+        cr.save()
+        cr.arc(cx, cy, AV / 2, 0, 2 * math.pi)
+        cr.clip()
+        face = faces.get(a["url"])
+        if face is not None:
+            cr.set_source_surface(face, cx - AV / 2, cy - AV / 2)
+            cr.paint()
+        else:
+            cr.set_source_rgb(*BG)
+            cr.paint()
+            ini = layout(cr, a["name"][:1].upper(), "Archivo Black, 44")
+            iw, ih = ini.get_pixel_size()
+            cr.set_source_rgb(*FG)
+            cr.move_to(cx - iw / 2, cy - ih / 2)
+            PangoCairo.show_layout(cr, ini)
+        cr.restore()
+        # badge: thinking dots while working, "!" for attention, "||" when blocked
+        bx, by = cx + AV / 2 - 14, cy - AV / 2 + 10
+        cr.set_source_rgb(*(col if a["kind"] != "trabajando" else BG))
+        cr.arc(bx, by, 17, 0, 2 * math.pi)
+        cr.fill()
+        if a["kind"] == "trabajando":
+            for d in range(3):
+                up = max(0.0, math.sin((phase * 2 * math.pi / 1.2) - d * 0.9))
+                cr.set_source_rgb(*FG)
+                cr.arc(bx - 8 + d * 8, by + 2 - 4 * up, 2.6, 0, 2 * math.pi)
+                cr.fill()
+        else:
+            mark = layout(cr, "!" if a["kind"] == "atencion" else "II", "JetBrains Mono, Bold 15")
+            mw, mh = mark.get_pixel_size()
+            cr.set_source_rgb(*BG)
+            cr.move_to(bx - mw / 2, by - mh / 2)
+            PangoCairo.show_layout(cr, mark)
+        # name tag under the bubble, in the panel's mono
+        tag = layout(cr, a["name"].upper(), "JetBrains Mono, Bold 13", AV + gap - 6)
+        tw, th = tag.get_pixel_size()
+        tx, ty = cx - tw / 2, cy + AV / 2 + 14
+        cr.set_source_rgba(*BG, 0.85)
+        cr.rectangle(tx - 7, ty - 3, tw + 14, th + 6)
+        cr.fill()
+        cr.set_source_rgb(*FG)
+        cr.move_to(tx, ty)
+        PangoCairo.show_layout(cr, tag)
+    if extra > 0:
+        cx = pad + AV / 2 + len(shown) * (AV + gap)
+        cr.set_source_rgba(*BG, 0.85)
+        cr.arc(cx, cy, AV / 2 - 14, 0, 2 * math.pi)
+        cr.fill()
+        more = layout(cr, f"+{extra}", "Archivo Black, 26")
+        mw, mh = more.get_pixel_size()
+        cr.set_source_rgb(*FG)
+        cr.move_to(cx - mw / 2, cy - mh / 2)
+        PangoCairo.show_layout(cr, more)
+    buf = io.BytesIO()
+    surf.write_to_png(buf)
+    return buf.getvalue()
+
+
+class Freecanvas:
+    """The board's agent list, through a session opened with its passphrase."""
+
+    def __init__(self, conf):
+        self.base = conf["url"].rstrip("/")
+        self.key = conf["key"]
+        self.jar = http.cookiejar.CookieJar()
+        self.http = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+
+    def login(self):
+        req = urllib.request.Request(self.base + "/api/darrow/session", data=json.dumps({"key": self.key}).encode(),
+                                     headers={"content-type": "application/json"})
+        self.http.open(req, timeout=5).read()
+
+    def get(self, path, workspace=None):
+        def once():
+            req = urllib.request.Request(self.base + path, headers={"x-fc-workspace": workspace} if workspace else {})
+            with self.http.open(req, timeout=15) as r:
+                return json.load(r)
+        try:
+            return once()
+        except urllib.error.HTTPError as e:
+            if e.code != 401:
+                raise
+        self.login()   # the session lasts 30 days; log in again when it ends
+        return once()
+
+    def agents(self):
+        """One list per workspace: each board office keeps its own agents."""
+        spaces = [w["id"] for w in self.get("/api/darrow/workspaces").get("workspaces") or []] or ["principal"]
+        return [self.get("/api/darrow/agents", w) for w in spaces]
+
+    def image(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=5) as r:
+            return r.read()
+
+
+def who_shows(lists):
+    """Agents to draw from every workspace: attention first, then blocked, then working;
+    newest activity first."""
+    out = []
+    for data in lists:
+        out += who_shows_one(data)
+    order = {"atencion": 0, "bloqueado": 1, "trabajando": 2}
+    out.sort(key=lambda a: str(a["t"]), reverse=True)   # newest first...
+    out.sort(key=lambda a: order[a["kind"]])            # ...within each kind (sort is stable)
+    return out
+
+
+def who_shows_one(data):
+    flags = data.get("attention") or {}
+    out = []
+    for a in data.get("agents") or []:
+        if flags.get(a["name"]) or a.get("attention"):
+            kind = "atencion"
+        elif a.get("state") == "bloqueado":
+            kind = "bloqueado"
+        elif a.get("state") == "trabajando":
+            kind = "trabajando"
+        else:
+            continue
+        out.append({"name": a["name"], "kind": kind, "url": a.get("avatarUrl") or "", "t": a.get("lastActivity") or ""})
+    return out
+
+
 def pixbuf_from_png(data):
     loader = GdkPixbuf.PixbufLoader.new_with_type("png")
     loader.write(data)
@@ -173,7 +351,16 @@ class FondoVivo:
         self.overlay.set_property("alpha", 0.0)
         self.overlay.set_property("offset-x", 0)
         self.overlay.set_property("offset-y", 0)
-        self.player.set_property("video-filter", self.overlay)
+        # agent bubbles along the bottom, also hidden until someone works
+        self.bubbles = Gst.ElementFactory.make("gdkpixbufoverlay", "bubbles")
+        self.bubbles.set_property("alpha", 0.0)
+        capas = Gst.Bin.new("capas")
+        capas.add(self.overlay)
+        capas.add(self.bubbles)
+        self.overlay.link(self.bubbles)
+        capas.add_pad(Gst.GhostPad.new("sink", self.overlay.get_static_pad("sink")))
+        capas.add_pad(Gst.GhostPad.new("src", self.bubbles.get_static_pad("src")))
+        self.player.set_property("video-filter", capas)
         # Queue the next uri just before the current one ends: gapless loop, no black frame
         self.player.connect("about-to-finish", self.on_about_to_finish)
         bus = self.player.get_bus()
@@ -185,6 +372,10 @@ class FondoVivo:
         self.last_key = None
         self.last_seen = 0.0
         self.visible = False
+        self.shown_agents = []
+        self.faces = {}
+        self.bubbles_on = False
+        self.phase0 = time.monotonic()
 
     # ---- video ----
 
@@ -226,14 +417,73 @@ class FondoVivo:
         self.loop.quit()
         raise SystemExit(1)
 
-    def video_width(self):
+    def video_size(self):
         pad = self.overlay.get_static_pad("src")
         caps = pad.get_current_caps() if pad else None
         if caps and caps.get_size() > 0:
-            ok, w = caps.get_structure(0).get_int("width")
-            if ok:
-                return w
-        return 1280
+            st = caps.get_structure(0)
+            ok, w = st.get_int("width")
+            ok2, h = st.get_int("height")
+            if ok and ok2:
+                return w, h
+        return 1280, 800
+
+    def video_width(self):
+        return self.video_size()[0]
+
+    # ---- agent bubbles ----
+
+    def agents_poller(self):
+        try:
+            conf = json.loads(FC_CONFIG.read_text())
+            fc = Freecanvas(conf)
+        except Exception as ex:
+            print(f"fondo-vivo: sin burbujas ({FC_CONFIG}: {ex})", flush=True)
+            return
+        failing = False
+        while True:
+            try:
+                shown = who_shows(fc.agents())
+                for a in shown:
+                    if a["url"] and a["url"] not in self.faces:
+                        try:
+                            self.faces[a["url"]] = avatar_surface(fc.image(a["url"]))
+                        except Exception as ex:
+                            print(f"fondo-vivo: avatar de {a['name']}: {ex}", flush=True)
+                            self.faces[a["url"]] = None
+                if failing:
+                    print("fondo-vivo: Freecanvas contesta otra vez", flush=True)
+                failing = False
+            except Exception as ex:
+                if not failing:
+                    print(f"fondo-vivo: Freecanvas no contesta: {ex}", flush=True)
+                failing = True
+                shown = []   # a stale list would show agents as working when nobody knows
+            GLib.idle_add(self.on_agents, shown)
+            time.sleep(AGENTS_POLL_SECONDS)
+
+    def on_agents(self, shown):
+        self.shown_agents = shown
+        return False
+
+    def tick_bubbles(self):
+        if not self.shown_agents:
+            if self.bubbles_on:
+                self.bubbles.set_property("alpha", 0.0)
+                self.bubbles_on = False
+            return True
+        w, h = self.video_size()
+        try:
+            png = render_bubbles(self.shown_agents, self.faces, w, time.monotonic() - self.phase0)
+            self.bubbles.set_property("offset-y", h - 190)
+            self.bubbles.set_property("pixbuf", pixbuf_from_png(png))
+        except Exception as ex:  # never let the bubbles take the wallpaper down
+            print(f"fondo-vivo: burbujas fallo: {ex}", flush=True)
+            return True
+        if not self.bubbles_on:
+            self.bubbles.set_property("alpha", 1.0)
+            self.bubbles_on = True
+        return True
 
     # ---- banner ----
 
@@ -279,6 +529,8 @@ class FondoVivo:
         GLib.timeout_add_seconds(SWITCH_SECONDS, self.request_switch)
         GLib.timeout_add_seconds(STALL_SECONDS // 2, self.check_stall)
         threading.Thread(target=self.poller, daemon=True).start()
+        threading.Thread(target=self.agents_poller, daemon=True).start()
+        GLib.timeout_add(BUBBLE_FPS_MS, self.tick_bubbles)
         try:
             self.loop.run()
         finally:

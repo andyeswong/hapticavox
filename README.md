@@ -13,7 +13,9 @@
 El Steam Deck no tiene bocinas debajo de los trackpads: tiene **dos actuadores hapticos**, uno por lado, que normalmente
 solo simulan un clic. **HAPTICAvox** los usa como bocinas. Toca **canciones MIDI** a dos voces, **habla** con voz
 sintetizada, late como un **corazon**, y cualquier agente de la casa le puede **decir algo a Andres** por ahi.
-Ademas, lo que suena se muestra en la pantalla del Deck.
+Ademas, lo que suena se muestra en la pantalla del Deck, y abajo aparece una **burbuja por cada agente de
+Freecanvas** que esta trabajando o te necesita, con su avatar: anillo blanco y puntos que se mueven mientras trabaja,
+ambar si espera una aprobacion, rojo con "!" si pidio tu atencion. Lee todos los espacios de trabajo del tablero.
 
 Todo esta escrito desde cero en **Go**, sin cgo ni dependencias: habla con el control por `hidraw` y se compila en un
 binario estatico.
@@ -22,6 +24,14 @@ binario estatico.
   <img src="assets/pantalla-deck.png" alt="La pantalla del Deck mostrando un mensaje de SHALLAN sobre el fondo vivo" width="88%">
   <br><sub><code>LA PANTALLA DEL DECK · UN MENSAJE QUE LLEGO POR MCP, ENCIMA DEL FONDO VIVO</code></sub>
 </p>
+
+<p align="center">
+  <img src="assets/burbujas-deck.png" alt="Burbujas de los agentes que trabajan, abajo a la izquierda de la pantalla del Deck" width="88%">
+  <br><sub><code>LAS BURBUJAS · LOS AGENTES QUE TRABAJAN AHORA, CON SU AVATAR DE FREECANVAS</code></sub>
+</p>
+
+Las burbujas necesitan `~/.config/hapticos/freecanvas.json` en el Deck (`{"url": "http://<maestro>:3002", "key":
+"<frase de acceso del tablero>"}`, modo 0600). Sin ese archivo no se muestran y lo demas sigue igual.
 
 ---
 
@@ -154,7 +164,7 @@ cmd/sonda/       pruebas de laboratorio por CLI
 cmd/tocar/       MIDI por CLI
 cmd/hablar/      voz por CLI
 cmd/teclado-win/ cliente de bandeja para Windows
-deck/            fondo-vivo.py (franja en pantalla) + unidades systemd del Deck
+deck/            fondo-vivo.py (franja y burbujas de agentes en pantalla) + unidades systemd del Deck
 ```
 
 ### `09` &nbsp; COMPILAR Y DESPLEGAR
